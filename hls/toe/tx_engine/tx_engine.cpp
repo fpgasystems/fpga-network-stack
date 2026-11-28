@@ -899,6 +899,9 @@ void generate_ipv4( //stream<ipv4Meta>&    txEng_ipMetaDataFifoIn,
       header.setDstAddr(tuples.dstIp);
       header.setSrcAddr(tuples.srcIp);
       header.setProtocol(TCP_PROTOCOL);
+      // Don't fragment: the IP ID is always 0, which a receiver may only ignore with DF set (RFC 6864); Linux GRO
+      // does not merge segments with a constant ID and DF = 0
+      header.setFlags(1);
       if (IPV4_HEADER_SIZE >= WIDTH)
       {
 		// std::cout << "switched to IP HEADER" << std::endl;
