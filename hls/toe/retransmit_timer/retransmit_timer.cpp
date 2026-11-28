@@ -92,7 +92,7 @@ void retransmit_timer(	stream<rxRetransmitTimerUpdate>&	rxEng2timer_clearRetrans
 	{
 		if (!rt_update.stop)
 		{
-			retransmitTimerTable[rt_update.sessionID].time = TIME_1s;
+			retransmitTimerTable[rt_update.sessionID].time = TIME_100ms;
 		}
 		else
 		{
@@ -140,22 +140,20 @@ void retransmit_timer(	stream<rxRetransmitTimerUpdate>&	rxEng2timer_clearRetrans
 			currEntry.type = set.type;
 			if (!currEntry.active)
 			{
+				// Retransmission timeout and backoff: 100 ms, 250 ms, 500 ms, 1 s, 1 s, then the session is released
 				switch(currEntry.retries)
 				{
 				case 0:
-					currEntry.time = TIME_1s; //TIME_5s;
+					currEntry.time = TIME_100ms;
 					break;
 				case 1:
-					currEntry.time = TIME_5s; //TIME_7s;
+					currEntry.time = TIME_250ms;
 					break;
 				case 2:
-					currEntry.time = TIME_10s; //TIME_15s;
-					break;
-				case 3:
-					currEntry.time = TIME_15s; //TIME_20s;
+					currEntry.time = TIME_500ms;
 					break;
 				default:
-					currEntry.time = TIME_30s; //TIME_30s;
+					currEntry.time = TIME_1s;
 					break;
 				}
 			}
