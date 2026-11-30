@@ -53,3 +53,12 @@ bool checkIfRethHeader(ibOpCode code)
 	return (code == RC_RDMA_WRITE_ONLY  || code == RC_RDMA_WRITE_FIRST ||
 			code == RC_RDMA_READ_REQUEST);
 }
+
+// Pad bytes to align the payload to 4 bytes; only the last/only packet of a message is unaligned
+ap_uint<2> padCount(ibOpCode code, ap_uint<32> len)
+{
+	bool lastOrOnly = (code == RC_SEND_LAST || code == RC_SEND_ONLY ||
+			code == RC_RDMA_WRITE_LAST || code == RC_RDMA_WRITE_ONLY ||
+			code == RC_RDMA_READ_RESP_LAST || code == RC_RDMA_READ_RESP_ONLY);
+	return lastOrOnly ? (ap_uint<2>) (4 - len(1, 0)) : (ap_uint<2>) 0;
+}

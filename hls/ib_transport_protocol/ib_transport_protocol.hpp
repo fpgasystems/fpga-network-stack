@@ -109,6 +109,7 @@ bool checkIfResponse(ibOpCode code);
 bool checkIfWrite(ibOpCode code);
 bool checkIfAethHeader(ibOpCode code);
 bool checkIfRethHeader(ibOpCode code);
+ap_uint<2> padCount(ibOpCode code, ap_uint<32> len);
 
 /* QP context */
 struct qpContext
@@ -354,10 +355,10 @@ struct memMeta
 /**
  * BaseTransportHeader
  * header(7, 0) = op_code; // OpCode (8bit), IBA packet type, which extension headers follow
- * header[8] = solicited_event;
- * header[9] = mig_req;
- * header(11,10) = pad_count;
- * header(15, 12) = t_ver;
+ * header[15] = solicited_event;
+ * header[14] = mig_req;
+ * header(13, 12) = pad_count;
+ * header(11, 8) = t_ver;
  * header(31, 16) = partition_key;
  * header[32] = fr;
  * header[33] = br;
@@ -411,6 +412,14 @@ public:
 	{
 		header[71] = bit;
 	}
+	void setPadCount(ap_uint<2> cnt)
+	{
+		header(13, 12) = cnt;
+	}
+	ap_uint<2> getPadCount()
+	{
+		return header(13, 12);
+	}
 };
 
 struct ibhMeta
@@ -421,14 +430,15 @@ struct ibhMeta
 	ap_uint<24> psn;
 	bool		validPSN;
 	ap_uint<22> numPkg; //TODO does not really fit here //TODO how many bits does this need?
+	ap_uint<2>	padCnt; // BTH pad count
 	ibhMeta()
 		:op_code(RC_ACK) {} //TODO
 	ibhMeta(ibOpCode op, ap_uint<16> key, ap_uint<24> qp)
-			:op_code(op), partition_key(key), dest_qp(qp), psn(0), validPSN(false), numPkg(1) {}
+			:op_code(op), partition_key(key), dest_qp(qp), psn(0), validPSN(false), numPkg(1), padCnt(0) {}
 	ibhMeta(ibOpCode op, ap_uint<16> key, ap_uint<24> qp, ap_uint<22> numPkg)
-			:op_code(op), partition_key(key), dest_qp(qp), psn(0), validPSN(false), numPkg(numPkg) {}
+			:op_code(op), partition_key(key), dest_qp(qp), psn(0), validPSN(false), numPkg(numPkg), padCnt(0) {}
 	ibhMeta(ibOpCode op, ap_uint<16> key, ap_uint<24> qp, ap_uint<24> psn, bool vp)
-			:op_code(op), partition_key(key), dest_qp(qp), psn(psn), validPSN(vp), numPkg(1) {}
+			:op_code(op), partition_key(key), dest_qp(qp), psn(psn), validPSN(vp), numPkg(1), padCnt(0) {}
 };
 
 struct exhMeta

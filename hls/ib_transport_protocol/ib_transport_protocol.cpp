@@ -70,12 +70,17 @@ void rx_process_ibh(
 		bth.parseWord(currWord.data);
 
 		if (bth.isReady()) {
+			if (currWord.last) {
+				currWord.keep >>= bth.getPadCount(); // strip pad bytes
+			}
 			output.write(currWord);
 			
 			if (!metaWritten) {
 				std::cout << "[RX PROCESS IBH " << INSTID << "]: input psn " << std::hex << bth.getPsn() << std::endl;
                 
-            	metaOut.write(ibhMeta(bth.getOpCode(), bth.getPartitionKey(), bth.getDstQP(), bth.getPsn(), true));
+				ibhMeta meta(bth.getOpCode(), bth.getPartitionKey(), bth.getDstQP(), bth.getPsn(), true);
+				meta.padCnt = bth.getPadCount();
+            	metaOut.write(meta);
 				metaOut2.write(bth.getOpCode());
 				metaWritten = true;
 
@@ -327,7 +332,7 @@ void rx_ibh_fsm(
 				ibhDropMetaFifo.write(fwdPolicy(false, false));
 
 				// EXH
-				metaOut.write(ibhMeta(meta.op_code, meta.partition_key, meta.dest_qp, meta.psn, meta.validPSN));
+				metaOut.write(meta);
 
 				// Update psn
 				//TODO for last param we need vaddr here!
@@ -383,7 +388,7 @@ void rx_ibh_fsm(
 					std::cout << std::hex << "[RX IBH FSM" << INSTID << "]: duplicate read_req psn " << meta.psn << std::endl;
 					//ibhDropFifo.write(false);
 					ibhDropMetaFifo.write(fwdPolicy(false, false));
-					metaOut.write(ibhMeta(meta.op_code, meta.partition_key, meta.dest_qp, meta.psn, meta.validPSN));
+					metaOut.write(meta);
 					//No release required
 					//stateTable_upd_req.write(rxStateReq(meta.dest_qp, meta.psn, meta.partition_key, 0)); //TODO always +1??
 				}
@@ -552,6 +557,7 @@ void rx_exh_fsm(
 
 			msnTable2rxExh_rsp.read(dmaMeta);
 			udpLengthFifo.read(udpLength);
+			udpLength -= meta.padCnt; // payload lengths below exclude the pad
 #ifdef RETRANS_EN
 			/*if (meta.op_code == RC_ACK)
 			{
@@ -1216,6 +1222,30 @@ void mem_cmd_merger(
 }
 
 /**
+ * Zero-pad the last payload word to a 4-byte boundary
+ */
+template <int WIDTH>
+void padLastWord(net_axis<WIDTH>& word)
+{
+#pragma HLS INLINE
+	if (word.last)
+	{
+		for (int i = 0; i < WIDTH/8; i++)
+		{
+			#pragma HLS UNROLL
+			if (!word.keep[i])
+			{
+				word.data(i*8+7, i*8) = 0;
+			}
+			if (word.keep[i & ~3])
+			{
+				word.keep[i] = 1;
+			}
+		}
+	}
+}
+
+/**
  * TX pkg arbitration
  */
 template <int WIDTH, int INSTID = 0>
@@ -1273,6 +1303,7 @@ void tx_pkg_arbiter(
 				currWord.last = 1;
 				state = IDLE;
 			}
+			padLastWord<WIDTH>(currWord);
 			remoteReadData.write(currWord);
 		}
 		break;
@@ -1291,6 +1322,7 @@ void tx_pkg_arbiter(
 				currWord.last = 1;
 				state = IDLE;
 			}
+			padLastWord<WIDTH>(currWord);
 			localReadData.write(currWord);
 		}
 		break;
@@ -1309,6 +1341,7 @@ void tx_pkg_arbiter(
 				currWord.last = 1;
 				state = IDLE;
 			}
+			padLastWord<WIDTH>(currWord);
 			rawPayFifo.write(currWord);
 		}
 		break;
@@ -1355,7 +1388,9 @@ void meta_merger(
 		rx_readEvenFifo.read(ev);
 		tx_connTable_req.write(ev.qpn(15, 0));
 		// PSN used for read response
-		tx_ibhMetaFifo.write(ibhMeta(ev.op_code, key, ev.qpn, ev.psn, ev.validPsn));
+		ibhMeta meta(ev.op_code, key, ev.qpn, ev.psn, ev.validPsn);
+		meta.padCnt = padCount(ev.op_code, ev.length);
+		tx_ibhMetaFifo.write(meta);
 		tx_exhMetaFifo.write(ev);
 		std::cout << "[META MERGER " << INSTID << "]: reading from read event with qpn " << ev.qpn << ", psn " << ev.psn << std::endl;
 	}
@@ -1370,14 +1405,13 @@ void meta_merger(
 		}
 
 		tx_connTable_req.write(ev.qpn(15, 0));
+		ibhMeta meta(ev.op_code, key, ev.qpn, numPkg); //local
 		if (ev.validPsn) //retransmit
 		{
-			tx_ibhMetaFifo.write(ibhMeta(ev.op_code, key, ev.qpn, ev.psn, ev.validPsn));
+			meta = ibhMeta(ev.op_code, key, ev.qpn, ev.psn, ev.validPsn);
 		}
-		else //local
-		{
-			tx_ibhMetaFifo.write(ibhMeta(ev.op_code, key, ev.qpn, numPkg));
-		}
+		meta.padCnt = padCount(ev.op_code, ev.length);
+		tx_ibhMetaFifo.write(meta);
 		tx_exhMetaFifo.write(ev);
 		std::cout << "[META MERGER " << INSTID << "]: reading from app event with qpn " << ev.qpn << ", psn " << ev.psn << std::endl;
 	}
@@ -1435,6 +1469,7 @@ void generate_ibh(
 			//PSN only valid for READ_RSP, otherwise we get it in state GET_PSN
 			header.setPsn(meta.psn);
 			header.setDstQP(dstQp); //TODO ist meta.dest_qp required??
+			header.setPadCount(meta.padCnt);
 			if (meta.validPSN)
 			{
 				tx_ibhHeaderFifo.write(header);
@@ -1601,7 +1636,7 @@ void generate_exh(
 					{
 						payloadLen = PMTU;
 					}
-					udpLen = 12+16+payloadLen+4; //TODO dma_len can be much larger, for multiple packets we need to split this into multiple packets
+					udpLen = 12+16+payloadLen+padCount(meta.op_code, meta.length)+4; //TODO dma_len can be much larger, for multiple packets we need to split this into multiple packets
 					lengthFifo.write(udpLen);
 					//Store meta for retransmit
 					metaWritten = true;
@@ -1619,8 +1654,8 @@ void generate_exh(
 				info.hasHeader = false;
 				info.hasPayload = (meta.length != 0); //TODO should be true
 				packetInfoFifo.write(info);
-				//BTH: 12, PayLd: x, ICRC: 4
-				udpLen = 12+meta.length+4;
+				//BTH: 12, PayLd: x, Pad: 0-3, ICRC: 4
+				udpLen = 12+meta.length+padCount(meta.op_code, meta.length)+4;
 				lengthFifo.write(udpLen);
 				//Store meta for retransmit
 				ge_state = META;
@@ -1685,8 +1720,8 @@ void generate_exh(
 #endif
 					output.write(sendWord);
 
-					//BTH: 12, AETH: 4, PayLd: x, ICRC: 4
-					udpLen = 12+4+meta.length+4;
+					//BTH: 12, AETH: 4, PayLd: x, Pad: 0-3, ICRC: 4
+					udpLen = 12+4+meta.length+padCount(meta.op_code, meta.length)+4;
 					lengthFifo.write(udpLen);
 				}
 				break;
