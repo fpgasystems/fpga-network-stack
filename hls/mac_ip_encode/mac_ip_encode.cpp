@@ -440,7 +440,7 @@ void mac_ip_encode( hls::stream<net_axis<WIDTH> >&			dataIn,
 void mac_ip_encode_top( hls::stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&			dataIn,
 					hls::stream<arpTableReply>&		arpTableIn,
 					hls::stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&			dataOut,
-					hls::stream<ap_uint<32> >&		arpTableOut,
+					hls::stream<ap_uint<32> >&		m_axis_arp_lookup_request,
 					ap_uint<48>					myMacAddress,
 					ap_uint<32>					regSubNetMask,
 					ap_uint<32>					regDefaultGateway)
@@ -451,7 +451,7 @@ void mac_ip_encode_top( hls::stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&			dataIn,
 	#pragma HLS INTERFACE axis register port=dataIn name=s_axis_ip
 	#pragma HLS INTERFACE axis register port=dataOut name=m_axis_ip
 	#pragma HLS INTERFACE axis register port=arpTableIn name=s_axis_arp_lookup_reply
-	#pragma HLS INTERFACE axis register port=arpTableOut name=m_axis_arp_lookup_request
+	#pragma HLS INTERFACE axis register port=m_axis_arp_lookup_request
 
 	#pragma HLS aggregate  variable=arpTableIn compact=bit
 
@@ -473,7 +473,7 @@ void mac_ip_encode_top( hls::stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&			dataIn,
    	mac_ip_encode<DATA_WIDTH>( dataIn_internal,
                               arpTableIn,
                               dataOut_internal,
-                              arpTableOut,
+                              m_axis_arp_lookup_request,
                               myMacAddress,
                               regSubNetMask,
                               regDefaultGateway);

@@ -1072,13 +1072,13 @@ void toe_top(	// Data & Memory Interface
 			//stream<ap_uint<16> >&					appClosePortIn,
 			stream<appReadRequest>&					rxDataReq,
 			stream<ipTuple>&						openConnReq,
-			stream<ap_uint<16> >&					closeConnReq,
+			stream<ap_uint<16> >&					s_axis_close_conn_req,
 			stream<appTxMeta>&					   txDataReqMeta,
 			stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&						txDataReq,
 
-			stream<bool>&							listenPortRsp,
+			stream<bool>&							m_axis_listen_port_rsp,
 			stream<appNotification>&				notification,
-			stream<ap_uint<16> >&					rxDataRspMeta,
+			stream<ap_uint<16> >&					m_axis_rx_data_rsp_metadata,
 			stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >&						rxDataRsp,
 			stream<openStatus>&						openConnRsp,
 			stream<appTxRsp>&					txDataRsp,
@@ -1140,18 +1140,18 @@ void toe_top(	// Data & Memory Interface
 	#pragma HLS aggregate variable=sessionUpdate_rsp compact=bit
 
 	// Application Interface
-	#pragma HLS INTERFACE axis register port=listenPortRsp name=m_axis_listen_port_rsp
+	#pragma HLS INTERFACE axis register port=m_axis_listen_port_rsp
 	#pragma HLS INTERFACE axis register port=listenPortReq name=s_axis_listen_port_req
 
 	#pragma HLS INTERFACE axis register port=notification name=m_axis_notification
 	#pragma HLS INTERFACE axis register port=rxDataReq name=s_axis_rx_data_req
 
-	#pragma HLS INTERFACE axis register port=rxDataRspMeta name=m_axis_rx_data_rsp_metadata
+	#pragma HLS INTERFACE axis register port=m_axis_rx_data_rsp_metadata
 	#pragma HLS INTERFACE axis register port=rxDataRsp name=m_axis_rx_data_rsp
 
 	#pragma HLS INTERFACE axis register port=openConnReq name=s_axis_open_conn_req
 	#pragma HLS INTERFACE axis register port=openConnRsp name=m_axis_open_conn_rsp
-	#pragma HLS INTERFACE axis register port=closeConnReq name=s_axis_close_conn_req
+	#pragma HLS INTERFACE axis register port=s_axis_close_conn_req
 
 	#pragma HLS INTERFACE axis register port=txDataReqMeta name=s_axis_tx_data_req_metadata
 	#pragma HLS INTERFACE axis register port=txDataReq name=s_axis_tx_data_req
@@ -1242,12 +1242,12 @@ void toe_top(	// Data & Memory Interface
 					listenPortReq,
 					rxDataReq,
 					openConnReq,
-					closeConnReq,
+					s_axis_close_conn_req,
 					txDataReqMeta,
 					txDataReq_internal,
-					listenPortRsp,
+					m_axis_listen_port_rsp,
 					notification,
-					rxDataRspMeta,
+					m_axis_rx_data_rsp_metadata,
 					rxDataRsp_internal,
 					openConnRsp,
 					txDataRsp,

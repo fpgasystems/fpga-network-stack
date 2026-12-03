@@ -276,8 +276,8 @@ void arp_server_subnet_top(
 #else 
 	hls::stream<net_axis<DATA_WIDTH> >& arpDataIn,
 #endif
-    hls::stream<ap_uint<32> >&     macIpEncode_req,
-    hls::stream<ap_uint<32> >&     hostIpEncode_req,
+    hls::stream<ap_uint<32> >&     s_axis_arp_lookup_request,
+    hls::stream<ap_uint<32> >&     s_axis_host_arp_lookup_request,
 #if defined( __VITIS_HLS__)
 	hls::stream<ap_axiu<DATA_WIDTH, 0, 0, 0> >& arpDataOut,
 #else 
@@ -295,9 +295,9 @@ void arp_server_subnet_top(
 
 	#pragma HLS INTERFACE axis register port=arpDataIn name=s_axis
 	#pragma HLS INTERFACE axis register port=arpDataOut name=m_axis
-	#pragma HLS INTERFACE axis register port=macIpEncode_req name=s_axis_arp_lookup_request
+	#pragma HLS INTERFACE axis register port=s_axis_arp_lookup_request
 	#pragma HLS INTERFACE axis register port=macIpEncode_rsp name=m_axis_arp_lookup_reply
-	#pragma HLS INTERFACE axis register port=hostIpEncode_req name=s_axis_host_arp_lookup_request
+	#pragma HLS INTERFACE axis register port=s_axis_host_arp_lookup_request
 	#pragma HLS INTERFACE axis register port=hostIpEncode_rsp name=m_axis_host_arp_lookup_reply
 #if defined( __VITIS_HLS__)
 	#pragma HLS aggregate variable=macIpEncode_rsp compact=bit
@@ -317,8 +317,8 @@ void arp_server_subnet_top(
 							arpDataOut);
 
 	arp_server_subnet<DATA_WIDTH>(arpDataIn_internal,
-			macIpEncode_req,
-			hostIpEncode_req,
+			s_axis_arp_lookup_request,
+			s_axis_host_arp_lookup_request,
 			arpDataOut_internal,
 			macIpEncode_rsp,
 			hostIpEncode_rsp,
@@ -335,8 +335,8 @@ void arp_server_subnet_top(
 	#pragma HLS INTERFACE ap_stable register port=myIpAddress
 
    	arp_server_subnet<DATA_WIDTH>(arpDataIn,
-        macIpEncode_req,
-        hostIpEncode_req,
+        s_axis_arp_lookup_request,
+        s_axis_host_arp_lookup_request,
         arpDataOut,
         macIpEncode_rsp,
         hostIpEncode_rsp,
