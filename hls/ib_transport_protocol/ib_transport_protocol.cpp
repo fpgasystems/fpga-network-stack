@@ -437,7 +437,11 @@ void rx_ibh_fsm(
 				// Issue NAK TODO NAK has to be in sequence
 				if (meta.op_code != RC_ACK)
 				{
-					ibhDropFifo.write(true);
+					// A read request has no payload to drop
+					if (meta.op_code != RC_RDMA_READ_REQUEST)
+					{
+						ibhDropFifo.write(true);
+					}
 					// Do not generate further ACK/NAKs until we received a valid pkg
 					if (qpState.retryCounter == 0x7)
 					{
@@ -543,7 +547,8 @@ void rx_exh_fsm(
 				readReqTable_upd_req.write(rxReadReqUpdate(meta.dest_qp));
 			}*/
 #endif
-			if (meta.op_code == RC_RDMA_READ_RESP_ONLY || meta.op_code == RC_RDMA_READ_RESP_FIRST || meta.op_code == RC_ACK)
+			// The retransmitter sends no init for a NAK (rx_ibh_fsm skips the update)
+			if ((meta.op_code == RC_RDMA_READ_RESP_ONLY || meta.op_code == RC_RDMA_READ_RESP_FIRST || meta.op_code == RC_ACK) && !exHeader.getAckHeader().isNAK())
 			{
 				consumeReadInit = true;
 				//rx_readReqAddr_pop_req.write(mqPopReq(meta.dest_qp));
@@ -757,9 +762,13 @@ void rx_exh_fsm(
 			// [BTH][AETH]
 			AckExHeader<WIDTH> ackHeader = exHeader.getAckHeader();
 
-            m_axis_rx_ack_meta.write(ackMeta(meta.op_code, meta.dest_qp(19,0), readReqInit.host,
-                    readReqInit.laddr(51,48), readReqInit.laddr(53,52),
-                    readReqInit.lst));
+			// A NAK completes nothing
+			if (!ackHeader.isNAK())
+			{
+				m_axis_rx_ack_meta.write(ackMeta(meta.op_code, meta.dest_qp(19,0), readReqInit.host,
+					readReqInit.laddr(51,48), readReqInit.laddr(53,52),
+					readReqInit.lst));
+			}
 
 			std::cout << "[RX EXH FSM " << INSTID << "]: syndrome: " << std::hex << ackHeader.getSyndrome() << std::endl;
 #ifdef RETRANS_EN
@@ -1667,7 +1676,9 @@ void generate_exh(
 				rdmaHeader.setLength(meta.length); //TODO Move up??
 				rdmaHeader.setRemoteKey(msnMeta.r_key);
 				ap_uint<8> remainingLength = rdmaHeader.consumeWord(sendWord.data);
-				sendWord.keep = ~0;
+				// No payload follows: only the RETH is valid
+				sendWord.keep((RETH_SIZE/8)-1, 0) = 0xFFFF;
+				sendWord.keep(WIDTH/8-1, (RETH_SIZE/8)) = 0;
 				sendWord.last = (remainingLength == 0);
 				std::cout << "[GENERATE EXH " << INSTID << "]: RDMA_READ_REQ" << std::endl;
 #ifdef DBG_FULL
