@@ -497,9 +497,10 @@ void process_retransmissions(
 						rt_state = RETRANS_2;
 					}
 				}
-				else
+				else if (!meta.isTail)
 				{
-					// keep traversing
+					// keep traversing, up to the tail: the NAK's PSN may start no request (an ACK
+					// released it, or it lies past the tail or inside a multi-packet request)
 					rt_state = RETRANS_1;
 				}
 			}
