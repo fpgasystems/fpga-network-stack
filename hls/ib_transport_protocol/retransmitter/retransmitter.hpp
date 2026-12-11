@@ -497,7 +497,7 @@ void process_retransmissions(
 						rt_state = RETRANS_2;
 					}
 				}
-				else
+				else if (!meta.isTail)
 				{
 					// keep traversing
 					rt_state = RETRANS_1;
