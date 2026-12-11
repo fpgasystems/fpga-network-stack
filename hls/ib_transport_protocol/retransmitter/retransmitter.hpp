@@ -449,11 +449,8 @@ void process_retransmissions(
 			else if (!isAck && isRead && meta.valid && meta.psn == update.latest_acked_req)
 			{
 				// Address forwarding
-				if (update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_ONLY)
-				{
-					retrans2rx_init.write(retransRdInit(meta.localAddr, meta.lst, meta.host));
-					std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 forwarding local address, laddr " << meta.localAddr << ", last" << meta.lst << std::endl;
-				}
+				retrans2rx_init.write(retransRdInit(meta.localAddr, meta.lst, meta.host));
+				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 forwarding local address, laddr " << meta.localAddr << ", last" << meta.lst << std::endl;
 
 				if (update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_MIDDLE)
 				{
