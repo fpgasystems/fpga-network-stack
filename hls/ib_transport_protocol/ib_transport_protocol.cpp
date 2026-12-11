@@ -274,20 +274,21 @@ void rx_ibh_fsm(
 #ifdef RETRANS_EN
 	stream<rxTimerUpdate>&	rxClearTimer_req,
 	stream<retransUpdate>&	rx2retrans_upd,
+	stream<bool>&			retrans2rx_rsp,
 #endif
 	ap_uint<32>&		regInvalidPsnDropCount
 ) {
 #pragma HLS inline off
 #pragma HLS pipeline II=1
 
-	enum fsmStateType{LOAD, PROCESS};
+	enum fsmStateType{LOAD, PROCESS, RETRANS};
 	static fsmStateType fsmState = LOAD;
 
 	static ibhMeta meta;
 	static exhMeta emeta;
 	static bool isResponse;
 	static ap_uint<32> droppedPackets = 0;
-	rxStateRsp qpState;
+	static rxStateRsp qpState;
 
 
 	switch(fsmState)
@@ -321,7 +322,21 @@ void rx_ibh_fsm(
                 m_axis_dbg.write(psnPkg(meta.op_code, meta.psn, qpState.epsn, 0));
             #endif
 
-			if (qpState.epsn == meta.psn || meta.op_code == RC_ACK)
+			// Requests have to be in order (max_forward == epsn), responses within the window of outstanding requests
+			bool inWindow = ap_uint<24>(meta.psn - qpState.epsn) < ap_uint<24>(qpState.max_forward + 1 - qpState.epsn);
+			fsmState = LOAD;
+
+#ifdef RETRANS_EN
+			if (isResponse && inWindow && !emeta.isNak)
+			{
+				// The retransmitter knows whether an ACK or read response matches an outstanding request
+				std::cout << std::hex <<"[RX IBH FSM " << INSTID << "]: retrans update, psn " << meta.psn << std::endl;
+				rx2retrans_upd.write(retransUpdate(meta.dest_qp, meta.psn, meta.op_code));
+				fsmState = RETRANS;
+			}
+			else
+#endif
+			if (inWindow)
 			{
 
 				// Forwarding
@@ -334,39 +349,18 @@ void rx_ibh_fsm(
 				// EXH
 				metaOut.write(meta);
 
-				// Update psn
-				//TODO for last param we need vaddr here!
-				if (!emeta.isNak && (meta.op_code != RC_ACK || ((qpState.epsn <= meta.psn && meta.psn <= qpState.max_forward)
-					|| ((qpState.epsn <= meta.psn || meta.psn <= qpState.max_forward) && qpState.max_forward < qpState.epsn))))
+				if (!isResponse)
 				{
+					// Update psn
+					//TODO for last param we need vaddr here!
 					// if the next req is invalid, trigger NAK
 					stateTable_upd_req.write(rxStateReq(meta.dest_qp, meta.psn+emeta.numPkg, isResponse));
 				}
 #ifdef RETRANS_EN
-
-				// Update oldest-unacked-reqeust
-				if (isResponse && !emeta.isNak)
+				else
 				{
-					std::cout << std::hex <<"[RX IBH FSM " << INSTID << "]: retrans update, psn " << meta.psn << std::endl;
-
-                    // Retrans table update
-					rx2retrans_upd.write(retransUpdate(meta.dest_qp, meta.psn, meta.op_code));
-
-                    /*if (meta.op_code != RC_RDMA_READ_RESP_FIRST && meta.op_code != RC_RDMA_READ_RESP_MIDDLE) {
-						// to flow control
-                        m_axis_rx_ack_meta.write(ackMeta(meta.op_code != RC_ACK, meta.dest_qp));
-                    }*/
-				}
-				// Check if no oustanding requests -> stop timer
-				if (isResponse && meta.op_code != RC_RDMA_READ_RESP_MIDDLE)
-				{
-					rxClearTimer_req.write(rxTimerUpdate(meta.dest_qp, meta.psn == qpState.max_forward));
-#ifndef __SYNTHESIS__
-					if (meta.psn  == qpState.max_forward)
-					{
-						std::cout << std::hex << "[RX IBH FSM " << INSTID << "]: clearing transport timer at psn " << meta.psn << std::endl;
-					}
-#endif
+					// NAK: the retransmitter replays from its PSN, restart the timer
+					rxClearTimer_req.write(rxTimerUpdate(meta.dest_qp, false));
 				}
 
                 #ifdef DBG_IBV
@@ -463,10 +457,42 @@ void rx_ibh_fsm(
 
 				}
 			}
+		}
+		break;
+#ifdef RETRANS_EN
+	case RETRANS:
+		if (!retrans2rx_rsp.empty())
+		{
+			bool valid = retrans2rx_rsp.read();
+			// A read response goes on to the EXH, an ACK ends here (the retransmitter reports what it releases)
+			bool isRead = (meta.op_code != RC_ACK);
 
+			if (isRead)
+			{
+				ibhDropFifo.write(!valid);
+			}
+			ibhDropMetaFifo.write(fwdPolicy(!(valid && isRead), false));
+
+			if (valid)
+			{
+				if (isRead)
+				{
+					metaOut.write(meta);
+				}
+				stateTable_upd_req.write(rxStateReq(meta.dest_qp, meta.psn+1, isResponse));
+				// Restart the timer, stop it if there are no outstanding requests
+				rxClearTimer_req.write(rxTimerUpdate(meta.dest_qp, meta.psn == qpState.max_forward));
+			}
+			else
+			{
+				std::cout << std::hex << "[RX IBH FSM " << INSTID << "]: dropping response psn " << meta.psn << std::endl;
+				droppedPackets++;
+				regInvalidPsnDropCount = droppedPackets;
+			}
 			fsmState = LOAD;
 		}
 		break;
+#endif
 	}
 }
 
@@ -547,8 +573,7 @@ void rx_exh_fsm(
 				readReqTable_upd_req.write(rxReadReqUpdate(meta.dest_qp));
 			}*/
 #endif
-			// The retransmitter sends no init for a NAK (rx_ibh_fsm skips the update)
-			if ((meta.op_code == RC_RDMA_READ_RESP_ONLY || meta.op_code == RC_RDMA_READ_RESP_FIRST || meta.op_code == RC_ACK) && !exHeader.getAckHeader().isNAK())
+			if (meta.op_code == RC_RDMA_READ_RESP_ONLY || meta.op_code == RC_RDMA_READ_RESP_FIRST)
 			{
 				consumeReadInit = true;
 				//rx_readReqAddr_pop_req.write(mqPopReq(meta.dest_qp));
@@ -759,16 +784,8 @@ void rx_exh_fsm(
 			break;
 		case RC_ACK:
 		{
-			// [BTH][AETH]
+			// [BTH][AETH], only NAKs get here
 			AckExHeader<WIDTH> ackHeader = exHeader.getAckHeader();
-
-			// A NAK completes nothing
-			if (!ackHeader.isNAK())
-			{
-				m_axis_rx_ack_meta.write(ackMeta(meta.op_code, meta.dest_qp(19,0), readReqInit.host,
-					readReqInit.laddr(51,48), readReqInit.laddr(53,52),
-					readReqInit.lst));
-			}
 
 			std::cout << "[RX EXH FSM " << INSTID << "]: syndrome: " << std::hex << ackHeader.getSyndrome() << std::endl;
 #ifdef RETRANS_EN
@@ -2521,6 +2538,9 @@ void ib_transport_protocol(
 	static stream<retransAddrLen> tx2retrans_insertAddrLen("tx2retrans_insertAddrLen");
 	static stream<retransEntry>	tx2retrans_insertRequest("tx2retrans_insertRequest");
 	static stream<retransEvent> retransmitter2exh_eventFifo("retransmitter2exh_eventFifo");
+	static stream<bool> retrans2rx_rsp("retrans2rx_rsp");
+	static stream<ackMeta> retrans2ackMeta("retrans2ackMeta");
+	static stream<ackMeta> rx_exh2ackMeta("rx_exh2ackMeta");
 	#pragma HLS STREAM depth=2 variable=rxClearTimer_req
 	#pragma HLS STREAM depth=2 variable=txSetTimer_req
 	#pragma HLS STREAM depth=2 variable=rx2retrans_upd
@@ -2531,6 +2551,9 @@ void ib_transport_protocol(
 	#pragma HLS STREAM depth=8 variable=tx2retrans_insertAddrLen
 	#pragma HLS STREAM depth=2 variable=tx2retrans_insertRequest
 	#pragma HLS STREAM depth=8 variable=retransmitter2exh_eventFifo
+	#pragma HLS STREAM depth=2 variable=retrans2rx_rsp
+	#pragma HLS STREAM depth=16 variable=retrans2ackMeta
+	#pragma HLS STREAM depth=2 variable=rx_exh2ackMeta
 #endif
 
 	//TODO this is a hack
@@ -2602,6 +2625,7 @@ void ib_transport_protocol(
 #ifdef RETRANS_EN
 		rxClearTimer_req,
 		rx2retrans_upd,
+		retrans2rx_rsp,
 #endif
 		regInvalidPsnDropCount
 	);
@@ -2630,7 +2654,11 @@ void ib_transport_protocol(
 		//rx_ibhDrop2exhFifo,
 		m_axis_mem_write_cmd,
 		rx_readRequestFifo,
+#ifdef RETRANS_EN
+		rx_exh2ackMeta,
+#else
 		m_axis_rx_ack_meta,
+#endif
 		rxExh2msnTable_upd_req,
 		//rx_readReqAddr_pop_req,
 		rx_exhEventMetaFifo,
@@ -2821,8 +2849,13 @@ void ib_transport_protocol(
 		rx2retrans_req,
 		timer2retrans_req,
 		tx2retrans_insertRequest,
-		retransmitter2exh_eventFifo
+		retransmitter2exh_eventFifo,
+		retrans2rx_rsp,
+		retrans2ackMeta
 	);
+
+	// Completions: READs from the EXH, WRITEs and SENDs from the retransmitter
+	stream_merger<ackMeta>(rx_exh2ackMeta, retrans2ackMeta, m_axis_rx_ack_meta);
 #endif
 
 }
