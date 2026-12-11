@@ -386,8 +386,8 @@ void rx_ibh_fsm(
 					//No release required
 					//stateTable_upd_req.write(rxStateReq(meta.dest_qp, meta.psn, meta.partition_key, 0)); //TODO always +1??
 				}
-				// Write requests acknowledge, see page 313
-				else if (checkIfWrite(meta.op_code))
+				// WRITE and SEND requests acknowledge, see page 313
+				else if (!isResponse)
 				{
                     #ifdef DBG_IBV
                         m_axis_dbg.write(psnPkg(meta.op_code, meta.psn, qpState.epsn, 3));
