@@ -114,6 +114,9 @@ struct retransPointerEntry
 	ap_uint<16>	head;
 	ap_uint<16> tail;
 	bool valid;
+	// ACK that arrived ahead of the responses of the READ request at the head
+	ap_uint<24> ackPsn;
+	bool acked;
 };
 
 typedef enum {INSERT, RELEASE, RX_RETRANS, TIMER_RETRANS} retransOperation ;
@@ -314,7 +317,8 @@ void process_retransmissions(
 	static retransmission retrans;
 	static retransMetaEntry meta; //TODO register needed??
 	static retransPointerEntry ptrMeta;
-	static bool released; // the current update released an entry
+	static bool valid; // verdict on the current update
+	static bool deferred; // applying an ACK that arrived ahead of the READ responses
 
 	switch (rt_state)
 	{
@@ -394,7 +398,8 @@ void process_retransmissions(
 				// Enquire the first uncleared index (head) in `Retrans Meta Table`
 				metaReqFifo.write(retransMetaReq(ptrMeta.head));
 				curr = ptrMeta.head;
-				released = false;
+				valid = false;
+				deferred = false;
 				rt_state = UPDATE_1;
 			}
 			else
@@ -412,6 +417,7 @@ void process_retransmissions(
 		// Walk the list from the head: an ACK acknowledges every WRITE/SEND up to its PSN, a read response
 		// those before it. Each of them is released and reported to the flow control (one ackMeta per slot).
 		// A READ request is only released by its own responses, which have to arrive in order.
+		// An update is valid if it acknowledged something without passing an outstanding READ request.
 		if (!metaRspFifo.empty())
 		{
 			metaRspFifo.read(meta);
@@ -421,29 +427,16 @@ void process_retransmissions(
 			ap_uint<24> ackPsn = isAck ? update.latest_acked_req : ap_uint<24>(update.latest_acked_req - 1);
 			// head psn <= ackPsn, with wrap-around
 			bool covered = meta.valid && ap_uint<24>(ackPsn - meta.psn) < 0x800000;
-			bool valid = false;
+			bool release = false;
 			bool done = true;
 
 			if (covered && !isRead)
 			{
 				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 ack update, psn " << meta.psn << std::endl;
 				retrans2ackMeta.write(ackMeta(RC_ACK, update.qpn, meta.host, meta.localAddr(51,48), meta.localAddr(53,52), meta.lst));
-
-				// Move index
-				ptrMeta.head = meta.next;
-				ptrMeta.valid = !meta.isTail;
-
-				// Clear free list
-				releaseFifo.write(curr);
-				curr = meta.next;
-				released = true;
-
-				if (!meta.isTail)
-				{
-					// The next entry may be acknowledged as well
-					metaReqFifo.write(retransMetaReq(meta.next));
-					done = false;
-				}
+				release = true;
+				// The next entry may be acknowledged as well
+				done = meta.isTail;
 				valid = isAck;
 			}
 			else if (!isAck && isRead && meta.valid && meta.psn == update.latest_acked_req)
@@ -451,6 +444,7 @@ void process_retransmissions(
 				// Address forwarding
 				retrans2rx_init.write(retransRdInit(meta.localAddr, meta.lst, meta.host));
 				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 forwarding local address, laddr " << meta.localAddr << ", last" << meta.lst << std::endl;
+				valid = true;
 
 				if (update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_MIDDLE)
 				{
@@ -465,22 +459,41 @@ void process_retransmissions(
 				}
 				else
 				{
-					// Move index
-					ptrMeta.head = meta.next;
-					ptrMeta.valid = !meta.isTail;
-
-					// Clear free list
-					releaseFifo.write(curr);
+					release = true;
+					if (ptrMeta.acked)
+					{
+						// The READ is complete: the ACK that arrived ahead of its responses takes effect
+						update = retransUpdate(update.qpn, ptrMeta.ackPsn, RC_ACK);
+						ptrMeta.acked = false;
+						deferred = true;
+						done = meta.isTail;
+					}
 				}
-				valid = true;
+			}
+			else if (isAck && covered)
+			{
+				// The ACK passes an outstanding READ request: keep it until the READ is complete
+				ptrMeta.ackPsn = update.latest_acked_req;
+				ptrMeta.acked = true;
+				valid = deferred;
+			}
+
+			if (release)
+			{
+				// Move index
+				ptrMeta.head = meta.next;
+				ptrMeta.valid = !meta.isTail;
+
+				// Clear free list
+				releaseFifo.write(curr);
+				curr = meta.next;
+			}
+
+			if (!done)
+			{
+				metaReqFifo.write(retransMetaReq(meta.next));
 			}
 			else
-			{
-				// An ACK is valid if it acknowledged something and does not pass an outstanding READ request
-				valid = isAck && released && !(covered && isRead);
-			}
-
-			if (done)
 			{
 				retrans2rx_rsp.write(valid);
 				// update the lock

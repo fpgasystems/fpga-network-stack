@@ -483,7 +483,7 @@ void rx_ibh_fsm(
 				// Restart the timer, stop it if there are no outstanding requests
 				rxClearTimer_req.write(rxTimerUpdate(meta.dest_qp, meta.psn == qpState.max_forward));
 			}
-			else
+			else if (isRead)
 			{
 				std::cout << std::hex << "[RX IBH FSM " << INSTID << "]: dropping response psn " << meta.psn << std::endl;
 				droppedPackets++;
