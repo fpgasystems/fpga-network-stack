@@ -713,7 +713,8 @@ void rx_exh_fsm(
 			if (rdmaHeader.getLength() != 0)
 			{
 				readRequestFifo.write(readRequest(meta.dest_qp, rdmaHeader.getVirtualAddress(), rdmaHeader.getLength(), meta.psn));
-				rxExh2msnTable_upd_req.write(rxMsnReq(meta.dest_qp, dmaMeta.msn+1));
+				// A duplicate READ request can arrive within a WRITE: keep its address
+				rxExh2msnTable_upd_req.write(rxMsnReq(meta.dest_qp, dmaMeta.msn+1, dmaMeta.vaddr, dmaMeta.dma_length, dmaMeta.lst));
 			}
 			pe_fsmState = META;
 			break;
