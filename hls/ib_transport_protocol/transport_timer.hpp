@@ -67,6 +67,7 @@ struct transportTimerEntry
 	ap_uint<32> time;
 	ap_uint<4>	retries;
 	bool		active;
+	bool		idle; // all requests were acknowledged at the last update
 };
 
 struct rxTimerUpdate
@@ -83,7 +84,8 @@ struct rxTimerUpdate
  * One timer per QP
  * Timer gets started when a WRITE (with AckReqBit) or a READ_REQ is send
  * Timer gets reset everytime a valid ACK is received
- * Timer is stopped when there are no more outstanding requests
+ * When there are no more outstanding requests the timer runs out once more: a request sent
+ * while the last ACK was processed would otherwise be left without a timer
  * Maintain a 3-bit retry counter, decrement on timeout, clear on new ACK
  */
 template <int INSTID = 0>
@@ -120,15 +122,8 @@ void transport_timer(
 	if (!rxClearTimer_req.empty())
 	{
 		rxClearTimer_req.read(tt_update);
-		if (!tt_update.stop)
-		{
-			transportTimerTable[tt_update.qpn].time = TIME_1ms;
-		}
-		else
-		{
-			transportTimerTable[tt_update.qpn].time = 0;
-			transportTimerTable[tt_update.qpn].active = false;
-		}
+		transportTimerTable[tt_update.qpn].time = TIME_1ms;
+		transportTimerTable[tt_update.qpn].idle = tt_update.stop;
 		transportTimerTable[tt_update.qpn].retries = 0;
 	}
 	else if (!txSetTimer_req.empty())
@@ -140,7 +135,7 @@ void transport_timer(
             tt_currPosition += 5;
         }
 		entry = transportTimerTable[setQP];
-        if (!entry.active)
+        if (!entry.active || entry.idle)
         {
             if(entry.retries < RETRANS_S1) {
                 entry.time = TIME_1ms;
@@ -156,6 +151,7 @@ void transport_timer(
             }
         }
         entry.active = true;
+        entry.idle = false;
 		transportTimerTable[setQP] = entry;
     }
     else
