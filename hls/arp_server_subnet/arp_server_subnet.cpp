@@ -205,11 +205,9 @@ void arp_table( stream<arpTableEntry>&    	arpTableInsertFifo,
 	{
 		hostIpEncode_req.read(query_ip);
 		currEntry = arpTable[query_ip(31,24)];
-		if (!currEntry.valid)
-		{
-			// send ARP request
-			arpRequestMetaFifo.write(query_ip);
-		}
+		// send ARP request, also on a hit: refreshes the entry and makes the peer transmit,
+		// so the switches relearn its MAC before a connection starts
+		arpRequestMetaFifo.write(query_ip);
 		hostIpEncode_rsp.write(arpTableReply(currEntry.macAddress, currEntry.valid));
 	}
 
