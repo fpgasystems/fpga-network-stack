@@ -178,9 +178,11 @@ void transport_timer(
                 entry.time = 0;
                 entry.active = false;
 
-                if (entry.retries < RETRANS_RETRY_CNT)
+                // A run-out after the last ACK is no retry: usually nothing is outstanding
+                if (entry.idle || entry.retries < RETRANS_RETRY_CNT)
                 {
-                    entry.retries++;
+                    if (!entry.idle)
+                        entry.retries++;
                     //TODO shut QP down if too many retries
                     timer2retrans_req.write(retransmission(checkQP));
                 }
