@@ -180,11 +180,11 @@ struct memCmdInternal
 	ap_uint<32> len;
 	ap_uint<1>  host;
     ap_uint<1>  sync;
-    ap_uint<6>  offs;
+    ap_uint<8>  offs;
 	memCmdInternal() {}
 	memCmdInternal(ibOpCode op, ap_uint<16> qpn, ap_uint<64> addr, ap_uint<32> len, ap_uint<1> host)
 		: op_code(op), qpn(qpn), addr(addr), len(len), host(host), sync(1), offs(0) {}
-    memCmdInternal(ibOpCode op, ap_uint<16> qpn, ap_uint<64> addr, ap_uint<32> len, ap_uint<1> host, ap_uint<1> sync, ap_uint<6> offs)
+    memCmdInternal(ibOpCode op, ap_uint<16> qpn, ap_uint<64> addr, ap_uint<32> len, ap_uint<1> host, ap_uint<1> sync, ap_uint<8> offs)
 		: op_code(op), qpn(qpn), addr(addr), len(len), host(host), sync(sync), offs(offs) {}
     // TODO: need to set some default value?
     memCmdInternal(ap_uint<16> qpn, ap_uint<64> addr, ap_uint<32> len)
@@ -203,10 +203,10 @@ struct memCmd
 	ap_uint<28> len;
 	ap_uint<1>  actv;
 	ap_uint<1>  host;
-	ap_uint<6>  offs;
+	ap_uint<8>  offs;
 
 	memCmd() {}
-	memCmd(ibOpCode op_code, ap_uint<16> qpn, ap_uint<1> lst, ap_uint<64> addr, ap_uint<28> len, ap_uint<1> actv, ap_uint<1> host, ap_uint<6> offs)
+	memCmd(ibOpCode op_code, ap_uint<16> qpn, ap_uint<1> lst, ap_uint<64> addr, ap_uint<28> len, ap_uint<1> actv, ap_uint<1> host, ap_uint<8> offs)
 		:op_code(op_code), qpn(qpn), lst(lst), addr(addr), dst(addr(51,48)), strm(addr(53,52)), len(len), actv(actv), host(host), offs(offs) {}
 };
 
@@ -224,14 +224,14 @@ struct txMeta
 	ap_uint<16>  qpn; // vfid, pid
 	ap_uint<1>   host;
 	ap_uint<1>   lst;
-	ap_uint<6>   offs;
+	ap_uint<8>   offs;
     ap_uint<64>  raddr;
     ap_uint<64>  laddr;
     ap_uint<32>  len;
     ap_uint<32>  imm;
 	txMeta()
 		:op_code(RC_RDMA_WRITE_ONLY) {}
-	txMeta(ibOpCode op, ap_uint<16> qp, ap_uint<1> host, ap_uint<1> lst, ap_uint<6> offs, 
+	txMeta(ibOpCode op, ap_uint<16> qp, ap_uint<1> host, ap_uint<1> lst, ap_uint<8> offs, 
         ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<32> imm)
 				:op_code(op), qpn(qp), host(host), lst(lst), offs(offs), raddr(raddr), laddr(laddr), len(len), imm(imm) {}
 };
@@ -332,12 +332,12 @@ struct retransEvent
 	ap_uint<32> length;
 	ap_uint<24>	psn;
     ap_uint<1>  lst;
-    ap_uint<4>  offs;
+    ap_uint<8>  offs;
 	bool		validPsn;  //TODO remove?
 	bool		isNak; //TODO remove?
 	retransEvent()
 		:op_code(RC_ACK), validPsn(false), isNak(false) {}
-	retransEvent(ibOpCode op, ap_uint<24> qp, ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<24> psn, ap_uint<1> lst, ap_uint<4> offs)
+	retransEvent(ibOpCode op, ap_uint<24> qp, ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<24> psn, ap_uint<1> lst, ap_uint<8> offs)
 		:op_code(op), qpn(qp), localAddr(laddr), remoteAddr(raddr),length(len), psn(psn), lst(lst), offs(offs), validPsn(true), isNak(false) {}
 };
 

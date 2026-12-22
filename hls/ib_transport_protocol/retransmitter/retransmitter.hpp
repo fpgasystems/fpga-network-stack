@@ -60,12 +60,13 @@ struct retransmission
 {
 	ap_uint<16> qpn;
 	ap_uint<24> psn;
+	bool		giveUp; // release all requests of the QP instead of retransmitting them
 	//bool		implicit; //TODO or remove
 	retransmission() {}
 	retransmission(ap_uint<16> qpn)
-		:qpn(qpn), psn(0) {}
-	retransmission(ap_uint<16> qpn, ap_uint<24> psn)
-		:qpn(qpn), psn(psn) {}
+		:qpn(qpn), psn(0), giveUp(false) {}
+	retransmission(ap_uint<16> qpn, ap_uint<24> psn, bool giveUp = false)
+		:qpn(qpn), psn(psn), giveUp(giveUp) {}
 };
 
 struct retransMeta
@@ -84,10 +85,10 @@ struct retransAddrLen
 	ap_uint<64> remoteAddr;
 	ap_uint<32> length;
     ap_uint<1>  lst;
-    ap_uint<4>  offs;
+    ap_uint<8>  offs;
     ap_uint<1>  host;
 	retransAddrLen() {}
-	retransAddrLen(ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<1> lst, ap_uint<4> offs, ap_uint<1> host)
+	retransAddrLen(ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<1> lst, ap_uint<8> offs, ap_uint<1> host)
 		:localAddr(laddr), remoteAddr(raddr), length(len), lst(lst), offs(offs), host(host) {}
 };
 
@@ -100,10 +101,10 @@ struct retransEntry
 	ap_uint<64> remoteAddr;
 	ap_uint<32> length;
     ap_uint<1>  lst;
-    ap_uint<4>  offs;
+    ap_uint<8>  offs;
     ap_uint<1>  host;
 	retransEntry() {}
-	retransEntry(ap_uint<16> qpn, ap_uint<24> psn, ibOpCode op, ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<1> lst, ap_uint<4> offs, ap_uint<1> host)
+	retransEntry(ap_uint<16> qpn, ap_uint<24> psn, ibOpCode op, ap_uint<64> laddr, ap_uint<64> raddr, ap_uint<32> len, ap_uint<1> lst, ap_uint<8> offs, ap_uint<1> host)
 		:qpn(qpn), psn(psn), opCode(op), localAddr(laddr), remoteAddr(raddr), length(len), lst(lst), offs(offs), host(host) {}
 	retransEntry(retransMeta meta, retransAddrLen addrlen)
 		:qpn(meta.qpn), psn(meta.psn), opCode(meta.opCode), localAddr(addrlen.localAddr), remoteAddr(addrlen.remoteAddr), length(addrlen.length), lst(addrlen.lst), offs(addrlen.offs), host(addrlen.host) {}
@@ -114,6 +115,9 @@ struct retransPointerEntry
 	ap_uint<16>	head;
 	ap_uint<16> tail;
 	bool valid;
+	// ACK that arrived ahead of the responses of the READ request at the head
+	ap_uint<24> ackPsn;
+	bool acked;
 };
 
 typedef enum {INSERT, RELEASE, RX_RETRANS, TIMER_RETRANS} retransOperation ;
@@ -147,7 +151,7 @@ struct retransMetaEntry
 	ap_uint<64> remoteAddr;
 	ap_uint<32> length;
     ap_uint<1>  lst;
-    ap_uint<4>  offs;
+    ap_uint<8>  offs;
     ap_uint<1>  host;
 	bool valid;
 	bool isTail;
@@ -298,12 +302,14 @@ void process_retransmissions(
 	stream<retransMetaEntry>&		metaRspFifo,
 	stream<ap_uint<16> >&			freeListFifo,
 	stream<ap_uint<16> >&			releaseFifo,
-	stream<retransEvent>&			retrans2event
+	stream<retransEvent>&			retrans2event,
+	stream<bool>&					retrans2rx_rsp,
+	stream<ackMeta>&				retrans2ackMeta
 ) {
 #pragma HLS PIPELINE II=1
 #pragma HLS INLINE off
 
-	enum retransStateType {MAIN, INSERT_0, INSERT_1, UPDATE_0, UPDATE_1, RETRANS_0, RETRANS_1, RETRANS_2, TIMER_RETRANS_0};
+	enum retransStateType {MAIN, INSERT_0, INSERT_1, UPDATE_0, UPDATE_1, RETRANS_0, RETRANS_1, RETRANS_2, TIMER_RETRANS_0, GIVE_UP};
 	static retransStateType rt_state = MAIN;
 	static retransUpdate update;
 	static ap_uint<16> curr;
@@ -312,11 +318,22 @@ void process_retransmissions(
 	static retransmission retrans;
 	static retransMetaEntry meta; //TODO register needed??
 	static retransPointerEntry ptrMeta;
+	static bool valid; // verdict on the current update
+	static bool deferred; // applying an ACK that arrived ahead of the READ responses
 
 	switch (rt_state)
 	{
 	case MAIN:
-		if (!rx2retrans_upd.empty())
+		// Inserts first: an ACK must not overtake the insert of a request it acknowledges
+		if (!tx2retrans_insertRequest.empty() && !freeListFifo.empty())
+		{
+			newMetaIdx = freeListFifo.read();					// check whether we still have place to insert into `retrans meta table`
+			tx2retrans_insertRequest.read(insert);
+			pointerReqFifo.write(pointerReq(insert.qpn, true));	// enquire whether we have previous req for this qpn
+			rt_state = INSERT_0;
+			std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: inserting new meta, psn " << std::hex << insert.psn << ", occupying pointer " << newMetaIdx << std::endl;
+		}
+		else if (!rx2retrans_upd.empty())
 		{
 			rx2retrans_upd.read(update);
 			pointerReqFifo.write(pointerReq(update.qpn, true)); // enquire whether we have previous req for this qpn
@@ -337,14 +354,6 @@ void process_retransmissions(
 			// Uses always head psn
 			pointerReqFifo.write(pointerReq(retrans.qpn)); 		// enquire whether we have previous req for this qpn
 			rt_state = TIMER_RETRANS_0;
-		}
-		else if (!tx2retrans_insertRequest.empty() && !freeListFifo.empty())
-		{
-			newMetaIdx = freeListFifo.read();					// check whether we still have place to insert into `retrans meta table`
-			tx2retrans_insertRequest.read(insert);
-			pointerReqFifo.write(pointerReq(insert.qpn, true));	// enquire whether we have previous req for this qpn
-			rt_state = INSERT_0;
-			std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: inserting new meta, psn " << std::hex << insert.psn << ", occupying pointer " << newMetaIdx << std::endl;
 		}
 		break;
 	case INSERT_0:
@@ -391,12 +400,15 @@ void process_retransmissions(
 				// Enquire the first uncleared index (head) in `Retrans Meta Table`
 				metaReqFifo.write(retransMetaReq(ptrMeta.head));
 				curr = ptrMeta.head;
+				valid = false;
+				deferred = false;
 				rt_state = UPDATE_1;
 			}
 			else
 			{
-				// this should not happen
+				// Nothing outstanding, e.g. a duplicate ACK
 				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_0 invalid meta entry" << std::endl;
+				retrans2rx_rsp.write(false);
 				// Release lock
 				pointerUpdFifo.write(pointerUpdate(update.qpn, ptrMeta));
 				rt_state = MAIN;
@@ -404,51 +416,93 @@ void process_retransmissions(
 		}
 		break;
 	case UPDATE_1:
+		// Walk the list from the head: an ACK acknowledges every WRITE/SEND up to its PSN, a read response
+		// those before it. Each of them is released and reported to the flow control (one ackMeta per slot).
+		// A READ request is only released by its own responses, which have to arrive in order.
+		// An update is valid if it acknowledged something without passing an outstanding READ request.
 		if (!metaRspFifo.empty())
 		{
 			metaRspFifo.read(meta);
 
-            if(!meta.valid) {
-                // Invalid state
-                std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 invalid state" << std::endl;
-                break;
-            } else {
-                // Address forwarding
-                if(update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_ONLY || update.op_code == RC_ACK) 
-                {
-                    retrans2rx_init.write(retransRdInit(meta.localAddr, meta.lst, meta.host));
+			bool isAck = (update.op_code == RC_ACK);
+			bool isRead = (meta.opCode == RC_RDMA_READ_REQUEST);
+			ap_uint<24> ackPsn = isAck ? update.latest_acked_req : ap_uint<24>(update.latest_acked_req - 1);
+			// head psn <= ackPsn, with wrap-around
+			bool covered = meta.valid && ap_uint<24>(ackPsn - meta.psn) < 0x800000;
+			bool release = false;
+			bool done = true;
 
-                    std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 forwarding local address, laddr " << meta.localAddr << ", last" << meta.lst << std::endl;
-                }
+			if (covered && !isRead)
+			{
+				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 ack update, psn " << meta.psn << std::endl;
+				retrans2ackMeta.write(ackMeta(RC_ACK, update.qpn, meta.host, meta.localAddr(51,48), meta.localAddr(53,52), meta.lst));
+				release = true;
+				// The next entry may be acknowledged as well
+				done = meta.isTail;
+				valid = isAck;
+			}
+			else if (!isAck && isRead && meta.valid && meta.psn == update.latest_acked_req)
+			{
+				// Address forwarding
+				retrans2rx_init.write(retransRdInit(meta.localAddr, meta.lst, meta.host));
+				std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 forwarding local address, laddr " << meta.localAddr << ", last" << meta.lst << std::endl;
+				valid = true;
 
-                // Packet update
-                if(update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_MIDDLE) {
-                    // Packet update
-                    meta.localAddr += PMTU;
-                    meta.remoteAddr += PMTU;
-                    meta.length -= PMTU;
-                    meta.psn += 1;
-                    // Update meta table
-                    metaReqFifo.write(retransMetaReq(ptrMeta.head, retransMetaEntry(meta)));
+				if (update.op_code == RC_RDMA_READ_RESP_FIRST || update.op_code == RC_RDMA_READ_RESP_MIDDLE)
+				{
+					// Packet update
+					meta.localAddr += PMTU;
+					meta.remoteAddr += PMTU;
+					meta.length -= PMTU;
+					meta.psn += 1;
+					// Update meta table
+					metaReqFifo.write(retransMetaReq(curr, retransMetaEntry(meta)));
+					std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 packet update, psn " << meta.psn << ", laddr " << meta.localAddr << ", raddr " << meta.remoteAddr << ", len " << meta.length << std::endl;
+				}
+				else
+				{
+					release = true;
+					if (ptrMeta.acked)
+					{
+						// The READ is complete: the ACK that arrived ahead of its responses takes effect
+						update = retransUpdate(update.qpn, ptrMeta.ackPsn, RC_ACK);
+						ptrMeta.acked = false;
+						deferred = true;
+						done = meta.isTail;
+					}
+				}
+			}
+			else if (isAck && covered)
+			{
+				// The ACK passes an outstanding READ request: keep it until the READ is complete
+				ptrMeta.ackPsn = update.latest_acked_req;
+				ptrMeta.acked = true;
+				valid = deferred;
+			}
 
-                    std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 packet update, psn " << meta.psn << ", laddr " << meta.localAddr << ", raddr " << meta.remoteAddr << ", len " << meta.length << std::endl;
-                } else {
-                    // Move index
-                    ptrMeta.head = meta.next;
-                    ptrMeta.valid = !meta.isTail;
+			if (release)
+			{
+				// Move index
+				ptrMeta.head = meta.next;
+				ptrMeta.valid = !meta.isTail;
 
-                    // Clear free list
-                    releaseFifo.write(curr);
-                    curr = meta.next;
+				// Clear free list
+				releaseFifo.write(curr);
+				curr = meta.next;
+			}
 
-                    std::cout << "[PROCESS RETRANSMISSION " << INSTID << "]: state UPDATE_1 ack update, psn " << meta.psn << std::endl;
-                }
-            }
-
-            // update the lock
-            pointerUpdFifo.write(pointerUpdate(update.qpn, ptrMeta));
-            // return to main
-            rt_state = MAIN;
+			if (!done)
+			{
+				metaReqFifo.write(retransMetaReq(meta.next));
+			}
+			else
+			{
+				retrans2rx_rsp.write(valid);
+				// update the lock
+				pointerUpdFifo.write(pointerUpdate(update.qpn, ptrMeta));
+				// return to main
+				rt_state = MAIN;
+			}
 		}
 		break;
 	case RETRANS_0:
@@ -497,7 +551,7 @@ void process_retransmissions(
 						rt_state = RETRANS_2;
 					}
 				}
-				else
+				else if (!meta.isTail)
 				{
 					// keep traversing
 					rt_state = RETRANS_1;
@@ -533,10 +587,33 @@ void process_retransmissions(
 			{
 				// Get continuous stream of meta entries
 				metaReqFifo.write(retransMetaReq(ptrMeta.head));
-				rt_state = RETRANS_2;
+				curr = ptrMeta.head;
+				rt_state = retrans.giveUp ? GIVE_UP : RETRANS_2;
 			}
 			else
 			{
+				rt_state = MAIN;
+			}
+		}
+		break;
+	case GIVE_UP:
+		// Release every request of the QP; lst=0 frees its slot in the flow control without a completion
+		if (!metaRspFifo.empty())
+		{
+			metaRspFifo.read(meta);
+			ibOpCode op = (meta.opCode == RC_RDMA_READ_REQUEST) ? RC_RDMA_READ_RESP_ONLY : RC_ACK;
+			retrans2ackMeta.write(ackMeta(op, retrans.qpn, meta.host, meta.localAddr(51,48), meta.localAddr(53,52), 0));
+			releaseFifo.write(curr);
+			curr = meta.next;
+			if (!meta.isTail)
+			{
+				metaReqFifo.write(retransMetaReq(meta.next));
+			}
+			else
+			{
+				ptrMeta.valid = false;
+				ptrMeta.acked = false;
+				pointerUpdFifo.write(pointerUpdate(retrans.qpn, ptrMeta));
 				rt_state = MAIN;
 			}
 		}
@@ -573,7 +650,9 @@ void retransmitter(
 	stream<retransmission>& rx2retrans_req,
 	stream<retransmission>& timer2retrans_req,
 	stream<retransEntry>&	tx2retrans_insertRequest,
-	stream<retransEvent>&	retrans2event
+	stream<retransEvent>&	retrans2event,
+	stream<bool>&			retrans2rx_rsp,
+	stream<ackMeta>&		retrans2ackMeta
 ) {
 //#pragma HLS DATAFLOW
 //#pragma HLS INTERFACE ap_ctrl_none register port=return
@@ -616,6 +695,8 @@ void retransmitter(
 		rt_metaRspFifo,
 		rt_freeListFifo,
 		rt_releaseFifo,
-		retrans2event
+		retrans2event,
+		retrans2rx_rsp,
+		retrans2ackMeta
 	);
 }

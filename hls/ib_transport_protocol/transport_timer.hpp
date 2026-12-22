@@ -67,6 +67,7 @@ struct transportTimerEntry
 	ap_uint<32> time;
 	ap_uint<4>	retries;
 	bool		active;
+	bool		idle; // all requests were acknowledged at the last update
 };
 
 struct rxTimerUpdate
@@ -83,14 +84,16 @@ struct rxTimerUpdate
  * One timer per QP
  * Timer gets started when a WRITE (with AckReqBit) or a READ_REQ is send
  * Timer gets reset everytime a valid ACK is received
- * Timer is stopped when there are no more outstanding requests
+ * When there are no more outstanding requests the timer runs out once more: a request sent
+ * while the last ACK was processed would otherwise be left without a timer
  * Maintain a 3-bit retry counter, decrement on timeout, clear on new ACK
  */
 template <int INSTID = 0>
 void transport_timer(	
     stream<rxTimerUpdate>&	rxClearTimer_req,
 	stream<ap_uint<24> >&	txSetTimer_req,
-	stream<retransmission>&	timer2retrans_req
+	stream<retransmission>&	timer2retrans_req,
+	stream<ap_uint<16> >&	qpi2timer_flush
 ) {
 #pragma HLS PIPELINE II=1
 #pragma HLS INLINE off
@@ -117,18 +120,19 @@ void transport_timer(
 	ap_uint<1> operationSwitch = 0;
 
 
-	if (!rxClearTimer_req.empty())
+	if (!qpi2timer_flush.empty())
+	{
+		// The QP is set up again: stop its timer and drop the requests of the previous session
+		qpi2timer_flush.read(checkQP);
+		transportTimerTable[checkQP].active = false;
+		transportTimerTable[checkQP].retries = 0;
+		timer2retrans_req.write(retransmission(checkQP, 0, true));
+	}
+	else if (!rxClearTimer_req.empty())
 	{
 		rxClearTimer_req.read(tt_update);
-		if (!tt_update.stop)
-		{
-			transportTimerTable[tt_update.qpn].time = TIME_1ms;
-		}
-		else
-		{
-			transportTimerTable[tt_update.qpn].time = 0;
-			transportTimerTable[tt_update.qpn].active = false;
-		}
+		transportTimerTable[tt_update.qpn].time = TIME_1ms;
+		transportTimerTable[tt_update.qpn].idle = tt_update.stop;
 		transportTimerTable[tt_update.qpn].retries = 0;
 	}
 	else if (!txSetTimer_req.empty())
@@ -140,7 +144,7 @@ void transport_timer(
             tt_currPosition += 5;
         }
 		entry = transportTimerTable[setQP];
-        if (!entry.active)
+        if (!entry.active || entry.idle)
         {
             if(entry.retries < RETRANS_S1) {
                 entry.time = TIME_1ms;
@@ -156,6 +160,7 @@ void transport_timer(
             }
         }
         entry.active = true;
+        entry.idle = false;
 		transportTimerTable[setQP] = entry;
     }
     else
@@ -182,12 +187,14 @@ void transport_timer(
                 entry.time = 0;
                 entry.active = false;
 
-                if (entry.retries < RETRANS_RETRY_CNT)
-                {
+                // A run-out after the last ACK is no retry: usually nothing is outstanding
+                bool giveUp = !entry.idle && entry.retries == RETRANS_RETRY_CNT;
+                if (giveUp)
+                    entry.retries = 0;
+                else if (!entry.idle)
                     entry.retries++;
-                    //TODO shut QP down if too many retries
-                    timer2retrans_req.write(retransmission(checkQP));
-                }
+                //TODO report the QP as failed after giving up
+                timer2retrans_req.write(retransmission(checkQP, 0, giveUp));
             }
         }
 
