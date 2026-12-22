@@ -2551,8 +2551,8 @@ void ib_transport_protocol(
     #pragma HLS STREAM depth=16 variable=retrans2rx_init
 	#pragma HLS STREAM depth=2 variable=rx2retrans_req
 	#pragma HLS STREAM depth=2 variable=timer2retrans_req
-	#pragma HLS STREAM depth=2 variable=tx2retrans_insertMeta
-	#pragma HLS STREAM depth=8 variable=tx2retrans_insertAddrLen
+	#pragma HLS STREAM depth=64 variable=tx2retrans_insertMeta
+	#pragma HLS STREAM depth=64 variable=tx2retrans_insertAddrLen
 	#pragma HLS STREAM depth=2 variable=tx2retrans_insertRequest
 	#pragma HLS STREAM depth=8 variable=retransmitter2exh_eventFifo
 	#pragma HLS STREAM depth=2 variable=retrans2rx_rsp
