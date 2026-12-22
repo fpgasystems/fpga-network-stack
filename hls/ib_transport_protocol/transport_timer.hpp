@@ -92,7 +92,8 @@ template <int INSTID = 0>
 void transport_timer(	
     stream<rxTimerUpdate>&	rxClearTimer_req,
 	stream<ap_uint<24> >&	txSetTimer_req,
-	stream<retransmission>&	timer2retrans_req
+	stream<retransmission>&	timer2retrans_req,
+	stream<ap_uint<16> >&	qpi2timer_flush
 ) {
 #pragma HLS PIPELINE II=1
 #pragma HLS INLINE off
@@ -119,7 +120,15 @@ void transport_timer(
 	ap_uint<1> operationSwitch = 0;
 
 
-	if (!rxClearTimer_req.empty())
+	if (!qpi2timer_flush.empty())
+	{
+		// The QP is set up again: stop its timer and drop the requests of the previous session
+		qpi2timer_flush.read(checkQP);
+		transportTimerTable[checkQP].active = false;
+		transportTimerTable[checkQP].retries = 0;
+		timer2retrans_req.write(retransmission(checkQP, 0, true));
+	}
+	else if (!rxClearTimer_req.empty())
 	{
 		rxClearTimer_req.read(tt_update);
 		transportTimerTable[tt_update.qpn].time = TIME_1ms;

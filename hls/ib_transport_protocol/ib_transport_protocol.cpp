@@ -2159,6 +2159,9 @@ void qp_interface(
 	stream<stateTableEntry>&	stateTable2qpi_rsp,
 	stream<ifStateReq>&			qpi2stateTable_upd_req,
 	stream<ifMsnReq>&			if2msnTable_init
+#ifdef RETRANS_EN
+	, stream<ap_uint<16> >&		qpi2timer_flush
+#endif
 ) {
 #pragma HLS inline off
 #pragma HLS pipeline II=1
@@ -2195,6 +2198,9 @@ void qp_interface(
 				// Default case: Call both, conventional call 
 				qpi2stateTable_upd_req.write(ifStateReq(context.qp_num, context.newState, context.remote_psn, context.local_psn));
 				if2msnTable_init.write(ifMsnReq(context.qp_num, context.r_key)); //TODO store virtual address somewhere??
+#ifdef RETRANS_EN
+				qpi2timer_flush.write(context.qp_num);
+#endif
 			}
 
 			// qpi2stateTable_upd_req.write(ifStateReq(context.qp_num, context.newState, context.remote_psn, context.local_psn));
@@ -2565,7 +2571,13 @@ void ib_transport_protocol(
 	#pragma HLS STREAM depth=2 variable=tx_dstQpFifo
 
 	// Interface
+#ifdef RETRANS_EN
+	static stream<ap_uint<16> > qpi2timer_flush("qpi2timer_flush");
+	#pragma HLS STREAM depth=2 variable=qpi2timer_flush
+	qp_interface<INSTID>(s_axis_qp_interface, stateTable2qpi_rsp, qpi2stateTable_upd_req, if2msnTable_init, qpi2timer_flush);
+#else
 	qp_interface<INSTID>(s_axis_qp_interface, stateTable2qpi_rsp, qpi2stateTable_upd_req, if2msnTable_init);
+#endif
 
 
 	// ------------------------------------------------------------------------------------------------
@@ -2846,7 +2858,8 @@ void ib_transport_protocol(
 	transport_timer<INSTID>(
 		rxClearTimer_req,
 		txSetTimer_req,
-		timer2retrans_req
+		timer2retrans_req,
+		qpi2timer_flush
 	);
 
 	retransmitter<INSTID>(	
