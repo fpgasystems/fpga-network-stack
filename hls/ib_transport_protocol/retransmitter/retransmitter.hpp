@@ -60,12 +60,13 @@ struct retransmission
 {
 	ap_uint<16> qpn;
 	ap_uint<24> psn;
+	bool		giveUp; // release all requests of the QP instead of retransmitting them
 	//bool		implicit; //TODO or remove
 	retransmission() {}
 	retransmission(ap_uint<16> qpn)
-		:qpn(qpn), psn(0) {}
-	retransmission(ap_uint<16> qpn, ap_uint<24> psn)
-		:qpn(qpn), psn(psn) {}
+		:qpn(qpn), psn(0), giveUp(false) {}
+	retransmission(ap_uint<16> qpn, ap_uint<24> psn, bool giveUp = false)
+		:qpn(qpn), psn(psn), giveUp(giveUp) {}
 };
 
 struct retransMeta
@@ -308,7 +309,7 @@ void process_retransmissions(
 #pragma HLS PIPELINE II=1
 #pragma HLS INLINE off
 
-	enum retransStateType {MAIN, INSERT_0, INSERT_1, UPDATE_0, UPDATE_1, RETRANS_0, RETRANS_1, RETRANS_2, TIMER_RETRANS_0};
+	enum retransStateType {MAIN, INSERT_0, INSERT_1, UPDATE_0, UPDATE_1, RETRANS_0, RETRANS_1, RETRANS_2, TIMER_RETRANS_0, GIVE_UP};
 	static retransStateType rt_state = MAIN;
 	static retransUpdate update;
 	static ap_uint<16> curr;
@@ -585,10 +586,33 @@ void process_retransmissions(
 			{
 				// Get continuous stream of meta entries
 				metaReqFifo.write(retransMetaReq(ptrMeta.head));
-				rt_state = RETRANS_2;
+				curr = ptrMeta.head;
+				rt_state = retrans.giveUp ? GIVE_UP : RETRANS_2;
 			}
 			else
 			{
+				rt_state = MAIN;
+			}
+		}
+		break;
+	case GIVE_UP:
+		// Release every request of the QP; lst=0 frees its slot in the flow control without a completion
+		if (!metaRspFifo.empty())
+		{
+			metaRspFifo.read(meta);
+			ibOpCode op = (meta.opCode == RC_RDMA_READ_REQUEST) ? RC_RDMA_READ_RESP_ONLY : RC_ACK;
+			retrans2ackMeta.write(ackMeta(op, retrans.qpn, meta.host, meta.localAddr(51,48), meta.localAddr(53,52), 0));
+			releaseFifo.write(curr);
+			curr = meta.next;
+			if (!meta.isTail)
+			{
+				metaReqFifo.write(retransMetaReq(meta.next));
+			}
+			else
+			{
+				ptrMeta.valid = false;
+				ptrMeta.acked = false;
+				pointerUpdFifo.write(pointerUpdate(retrans.qpn, ptrMeta));
 				rt_state = MAIN;
 			}
 		}
